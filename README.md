@@ -51,9 +51,10 @@ The Fedora system is my primary operating system.
 
 # Virtual Machines
 
-| VM        | Purpose                                     | Status  |
-| --------- | ------------------------------------------- | ------- |
-| Kali-2026 | Security testing and cybersecurity learning | Running |
+| VM            | Purpose                                      | Status  |
+| ------------- | -------------------------------------------- | ------- |
+| Kali-2026     | Security testing and cybersecurity learning  | Running |
+| ubuntu-target | Target / defender host on `lab-isolated` (Lab 04) | Running |
 
 ### Kali-2026
 
@@ -73,11 +74,25 @@ The Kali Linux virtual machine is used as the primary security-testing environme
 | Hypervisor        | QEMU/KVM              |
 | Networks          | `lab-isolated` + `default` NAT |
 
+### ubuntu-target
+
+An Ubuntu Server VM used as the target and defender-side host for recon exercises.
+
+| Component         | Configuration                                |
+| ----------------- | -------------------------------------------- |
+| Operating System  | Ubuntu Server 26.04.1 LTS (Resolute Raccoon) |
+| Hostname          | `juan`                                       |
+| RAM               | 2 GiB                                        |
+| vCPU              | 2                                            |
+| Virtual Disk      | ~25 GiB                                      |
+| Services          | Apache (80/tcp), OpenSSH (22/tcp)            |
+| Networks          | `lab-isolated` (`enp7s0`, `10.10.10.140`) + `default` NAT |
+
 ---
 
 # Virtual Network
 
-The Kali VM has two virtual network adapters: one on the libvirt `default` NAT network for internet access, and one on the isolated `lab-isolated` network for lab exercises.
+Both VMs have two virtual network adapters: one on the libvirt `default` NAT network for internet access, and one on the isolated `lab-isolated` network for lab exercises. The diagram shows Kali; `ubuntu-target` follows the same pattern, with `10.10.10.140` on `lab-isolated`.
 
 ```text
                          Internet
@@ -181,25 +196,25 @@ Professional description:
 * [x] DNS
 * [x] Routing
 * [x] NAT
-* [ ] TCP/IP
+* [x] TCP/IP
 * [ ] UDP
-* [ ] Ports
-* [ ] Sockets
+* [x] Ports
+* [x] Sockets
 * [x] `ip`
-* [ ] `ss`
+* [x] `ss`
 * [x] `ping`
 * [ ] `traceroute`
-* [ ] `tcpdump`
+* [x] `tcpdump`
 * [ ] Wireshark
-* [ ] Nmap
+* [x] Nmap
 
 ## Phase 3 — Offensive Security
 
 * [ ] Deploy vulnerable Linux target
 * [x] Create isolated attack network
-* [ ] Network discovery
-* [ ] Port scanning
-* [ ] Service enumeration
+* [x] Network discovery
+* [x] Port scanning
+* [x] Service enumeration
 * [ ] Vulnerability identification
 * [ ] Controlled exploitation
 * [ ] Privilege escalation
@@ -210,7 +225,7 @@ Professional description:
 
 * [ ] Linux security logs
 * [ ] Network monitoring
-* [ ] Packet capture
+* [x] Packet capture
 * [ ] Suricata
 * [ ] IDS alerts
 * [ ] Detection rules
@@ -312,6 +327,26 @@ Documentation:
 
 `labs/03-isolated-network/dual-nic-recovery.md`
 
+## Lab 04 — Network Recon and Defender Observation
+
+**Status:** Complete (screenshots pending)
+
+This lab adds an Ubuntu Server target to `lab-isolated` and runs an attacker/defender workflow: discover and scan the target from Kali, then observe the same activity from the target's side.
+
+Topics covered:
+
+* Building a second VM and attaching it to `lab-isolated`
+* Installing and verifying a service (Apache)
+* Host discovery with `nmap -sn`
+* Port scanning and service detection with `nmap -sV`
+* Listening sockets with `ss -tulpn`
+* Packet capture with `tcpdump` (SYN/RST scan, TCP handshake, HTTP GET, ARP)
+* Correlating network activity with the Apache access log
+
+Documentation:
+
+`labs/04-recon-and-observe/README.md`
+
 ---
 
 # Evidence
@@ -350,10 +385,13 @@ homelab/
     ├── 02-network-fundamentals/
     │   ├── README.md
     │   └── screenshots/
-    └── 03-isolated-network/
+    ├── 03-isolated-network/
+    │   ├── README.md
+    │   ├── dual-nic-recovery.md
+    │   ├── config/
+    │   └── screenshots/
+    └── 04-recon-and-observe/
         ├── README.md
-        ├── dual-nic-recovery.md
-        ├── config/
         └── screenshots/
 ```
 
@@ -436,8 +474,8 @@ The homelab will evolve alongside my BSc Cyber Security studies and will provide
 
 **Phase 1 — Infrastructure: Complete**
 
-**Phase 2 — Networking: In progress** (Labs 02 and 03 complete)
+**Phase 2 — Networking: In progress** (Labs 02–04 complete; UDP, `traceroute` and Wireshark remaining)
 
-**Current focus:** Creating an Ubuntu target VM on the `lab-isolated` network.
+**Current focus:** Finishing Lab 04 evidence (screenshots).
 
-The next major objective is to carry out controlled network discovery and port-scanning exercises between Kali and the target, entirely within the isolated lab network.
+Next objectives: dissect the Lab 04 capture frame by frame in Wireshark, then harden the target with `ufw` and re-scan to compare the attacker's view before and after.
