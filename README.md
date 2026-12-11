@@ -329,7 +329,7 @@ Documentation:
 
 ## Lab 04 — Network Recon and Defender Observation
 
-**Status:** Complete (screenshots pending)
+**Status:** Complete
 
 This lab adds an Ubuntu Server target to `lab-isolated` and runs an attacker/defender workflow: discover and scan the target from Kali, then observe the same activity from the target's side.
 
@@ -392,6 +392,7 @@ homelab/
     │   └── screenshots/
     └── 04-recon-and-observe/
         ├── README.md
+        ├── captures/
         └── screenshots/
 ```
 
@@ -476,6 +477,6 @@ The homelab will evolve alongside my BSc Cyber Security studies and will provide
 
 **Phase 2 — Networking: In progress** (Labs 02–04 complete; UDP, `traceroute` and Wireshark remaining)
 
-**Current focus:** Finishing Lab 04 evidence (screenshots).
+**Current focus:** Wireshark analysis of the Lab 04 capture.
 
 Next objectives: dissect the Lab 04 capture frame by frame in Wireshark, then harden the target with `ufw` and re-scan to compare the attacker's view before and after.

@@ -123,6 +123,8 @@ Host discovery found three hosts on the isolated network:
 | Ubuntu target (`juan`) | `10.10.10.140` | `52:54:00:02:54:d5` |
 | Kali (`kali-soc`) | `10.10.10.101` | (scanning host) |
 
+![nmap -sn finding the gateway, target and Kali on lab-isolated](screenshots/01-nmap-host-discovery.png)
+
 The service scan found two open ports:
 
 ```text
@@ -130,6 +132,8 @@ PORT   STATE SERVICE VERSION
 22/tcp open  ssh     OpenSSH 10.2p1 Ubuntu 2ubuntu3.8 (Ubuntu Linux; protocol 2.0)
 80/tcp open  http    Apache httpd 2.4.66 ((Ubuntu))
 ```
+
+![nmap -sV showing OpenSSH on 22 and Apache 2.4.66 on 80](screenshots/02-nmap-service-scan.png)
 
 Port 80 is the Apache service installed in section 2 — the loop closed: the service built on the target was discovered and fingerprinted from the attacker machine.
 
@@ -141,79 +145,124 @@ Port 80 is the Apache service installed in section 2 — the loop closed: the se
 
 The same activity was then watched from the Ubuntu target, to prove what the attacker's actions look like from the defender's side.
 
+### Listening sockets
+
 The host's own view of its listening services (compare with nmap's external view):
 
 ```bash
-ss -tulpn        # listening TCP/UDP sockets and owning programs
+sudo ss -tlpn    # listening TCP sockets, numeric ports, owning process
 ```
 
-This showed `:22` (sshd) and `:80` (apache2) — the same two ports nmap found, seen from inside.
+`sudo` is needed for the Process column: only root can see which program owns another user's socket. The output shows `:22` owned by `sshd` (opened by `systemd` through socket activation) and `:80` owned by three `apache2` worker processes — the same two ports nmap found, seen from inside.
 
-A live packet capture was then started on the target, filtered to Kali's address:
+![sudo ss -tlpn showing sshd on port 22 and apache2 on port 80](screenshots/03-ubuntu-ss-listening.png)
+
+### Packet capture
+
+A first live capture (`sudo tcpdump -ni any host 10.10.10.101`) during `nmap -sV` recorded **2,627 packets** — too many to read on one screen, because version detection sends many probes. The capture was therefore repeated with a small, deliberate set of actions and saved to a file:
 
 ```bash
-sudo tcpdump -ni any host 10.10.10.101
+# on Ubuntu: capture only the isolated interface, write to a file
+sudo tcpdump -ni enp7s0 -w ~/lab04.pcap host 10.10.10.101
+
+# on Kali
+sudo ip neigh flush dev eth0                 # clear the ARP cache to force a fresh ARP exchange
+sudo nmap -p 22,80,443 10.10.10.140          # SYN scan of two open ports and one closed port
+curl -s -o /dev/null http://10.10.10.140     # one real web request
+
+# on Ubuntu, after Ctrl+C
+tcpdump -nr ~/lab04.pcap                      # read the saved capture back
 ```
 
-With the capture running, `nmap 10.10.10.140` and `curl http://10.10.10.140` were run again from Kali. The capture recorded three distinct phases.
+Capturing on `enp7s0` instead of `any` records real Ethernet frames (`link-type EN10MB`) rather than the Linux "cooked" pseudo-header, so the file keeps the MAC addresses for later analysis in Wireshark. The capture held **28 packets, 0 dropped**, and shows four phases.
 
-### Phase 1 — the port scan (closed ports reset)
+![tcpdump reading lab04.pcap: ARP, SYN scan, HTTP exchange and connection close](screenshots/04-tcpdump-scan-and-http.png)
 
-Each scan probe and its reply:
+#### Phase 1 — ARP resolution
 
 ```text
-In  IP 10.10.10.101.47127 > 10.10.10.140.<port>: Flags [S] ...     (SYN from Kali)
-Out IP 10.10.10.140.<port> > 10.10.10.101.47127: Flags [R.] ...    (RST from target)
+ARP, Request who-has 10.10.10.140 tell 10.10.10.101
+ARP, Reply 10.10.10.140 is-at 52:54:00:02:54:d5
+...
+ARP, Request who-has 10.10.10.101 tell 10.10.10.140
+ARP, Reply 10.10.10.101 is-at 52:54:00:05:e0:12
 ```
 
-A SYN answered by a RST means a **closed port** — matching nmap's "998 closed tcp ports (reset)". Every probe shared one source port and sequence number, the signature of a fast SYN scan.
+Because Kali's ARP cache had been flushed, Kali had to ask for the target's MAC before sending anything. A few seconds later the target confirmed Kali's MAC in the other direction. Both MACs match those recorded earlier (`52:54:00:02:54:d5` for the target, `52:54:00:05:e0:12` for Kali's `eth0`).
 
-### Phase 2 — the web request (full TCP + HTTP exchange)
+Kali's `who-has 10.10.10.1` requests also appear, but with no reply: ARP requests are broadcast, so the target sees them, while the gateway's reply is unicast straight to Kali and never passes the target's interface.
 
-The `curl` produced a complete, clean conversation on port 80:
+#### Phase 2 — the SYN scan
 
 ```text
-[S]  Kali -> :80            TCP handshake
+10.10.10.101.53938 > 10.10.10.140.80:  Flags [S],  seq 2272437517
+10.10.10.101.53938 > 10.10.10.140.22:  Flags [S],  seq 2272437517
+10.10.10.101.53938 > 10.10.10.140.443: Flags [S],  seq 2272437517
+10.10.10.140.80  > 10.10.10.101.53938: Flags [S.]          (open: SYN-ACK)
+10.10.10.140.22  > 10.10.10.101.53938: Flags [S.]          (open: SYN-ACK)
+10.10.10.140.443 > 10.10.10.101.53938: Flags [R.]          (closed: RST)
+10.10.10.101.53938 > 10.10.10.140.80:  Flags [R]           (Kali aborts)
+10.10.10.101.53938 > 10.10.10.140.22:  Flags [R]           (Kali aborts)
+```
+
+- All three probes share **one source port and one sequence number** — the fingerprint of nmap's SYN scan, which crafts raw packets rather than using normal sockets (hence `sudo`).
+- **Open ports (22, 80)** answer with SYN-ACK. Kali replies with RST instead of completing the handshake — a "half-open" scan. No connection is ever established, so neither sshd nor Apache logs anything.
+- **Closed port (443)** answers with RST immediately — the same response behind nmap's "998 closed tcp ports (reset)" in section 4.
+
+#### Phase 3 — the web request (full TCP + HTTP exchange)
+
+```text
+[S]  Kali -> :80                     TCP handshake
 [S.] :80 -> Kali
 [.]  Kali -> :80
-GET / HTTP/1.1              HTTP request
-HTTP/1.1 200 OK  (~10 KB)   Apache sends the page
-[F.] / [F.]                 graceful close
+[P.] GET / HTTP/1.1  (76 bytes)      HTTP request
+[P.] HTTP/1.1 200 OK (7240 bytes)    Apache sends the page
+[P.] HTTP        (3687 bytes)
 ```
 
-The same request appeared in Apache's log:
+Unlike the scan, this is a complete connection, so Apache handles and logs it.
 
-```bash
-sudo tail -f /var/log/apache2/access.log
-# 10.10.10.101 - - [03/Nov/2026:...] "GET / HTTP/1.1" 200 ...
-```
-
-One event, two independent records: the raw packets (tcpdump) and the application log entry (Apache).
-
-### Phase 3 — ARP resolution
-
-At the end of the capture, the target resolved Kali's MAC address:
+#### Phase 4 — connection close
 
 ```text
-Out ARP, Request who-has 10.10.10.101 tell 10.10.10.140
-In  ARP, Reply  10.10.10.101 is-at 52:54:00:05:e0:12
+[F.] Kali -> :80     Kali finishes
+[F.] :80 -> Kali     target finishes
+[.]  Kali -> :80     final ACK
 ```
 
-This is the IPv4-to-MAC resolution from the Cisco ARP lab, captured on the isolated network. The reply confirms Kali's `eth0` MAC (`52:54:00:05:e0:12`), the same address recorded in Labs 02 and 03.
+A graceful FIN/FIN/ACK teardown, in contrast with the RSTs used by the scan.
+
+### Apache access log
+
+```bash
+tail -n 5 /var/log/apache2/access.log
+```
+
+![Apache access.log showing nmap NSE probes and the curl GET request](screenshots/05-apache-access-log.png)
+
+The last line is the request from the capture:
+
+```text
+10.10.10.101 - - [11/Dec/2026:16:45:36 +0000] "GET / HTTP/1.1" 200 10927 "-" "curl/8.22.0"
+```
+
+The same timestamp (16:45:36) appears in the tcpdump output, and the logged response size, **10927 bytes**, equals the two data packets in the capture (7240 + 3687). This is one event with two independent records: the raw packets (tcpdump) and the application log entry (Apache).
+
+The lines above it come from the earlier `nmap -sV` scan (15:58:27) and show what version detection looks like to a defender: requests for `/nmaplowercheck…`, `/sdk`, `/HNAP1` and `/evox/about`, with the user agent `Nmap Scripting Engine`. The SYN scan in Phase 2 left **no** log entry at all, because it never completed a connection — only the packet capture saw it.
 
 ---
 
 ## Evidence
 
-Screenshots are stored in the `screenshots/` folder.
+Screenshots are stored in the `screenshots/` folder. The raw packet capture from section 5 is saved as [`captures/lab04.pcap`](captures/lab04.pcap) (28 packets) and can be opened directly in Wireshark or read with `tcpdump -nr`.
 
-| File | What it shows | Status |
-|---|---|---|
-| `01-nmap-host-discovery.png` | `nmap -sn` finding the three isolated hosts | Pending capture |
-| `02-nmap-service-scan.png` | `nmap -sV` showing ports 22 and 80 with versions | Pending capture |
-| `03-ubuntu-ss-listening.png` | `ss -tulpn` on Ubuntu showing sshd and apache2 | Pending capture |
-| `04-tcpdump-scan-and-http.png` | tcpdump capture of the scan, HTTP exchange and ARP | Pending capture |
-| `05-apache-access-log.png` | the `GET /` entry in Apache's access.log | Pending capture |
+| File | What it shows |
+|---|---|
+| `01-nmap-host-discovery.png` | `ip -br addr` on Kali, then `nmap -sn` finding the three isolated hosts |
+| `02-nmap-service-scan.png` | `nmap -sV` showing ports 22 and 80 with versions |
+| `03-ubuntu-ss-listening.png` | `sudo ss -tlpn` on Ubuntu showing sshd and apache2 |
+| `04-tcpdump-scan-and-http.png` | `lab04.pcap` read back: ARP, SYN scan, HTTP exchange and close |
+| `05-apache-access-log.png` | nmap NSE probes and the curl `GET /` entry in Apache's access.log |
 
 ---
 
@@ -227,14 +276,16 @@ Screenshots are stored in the `screenshots/` folder.
 - Capturing and interpreting live traffic with tcpdump from the defender's side.
 - Correlating one event across three views: packets, application log, and host sockets.
 - Recognising TCP flags (SYN, SYN-ACK, RST, FIN) and an ARP request/reply in a capture.
+- Telling a half-open SYN scan apart from a full connection, and knowing which one reaches the application log.
+- Saving a capture to a file (`-w`) and reading it back (`-r`) to keep evidence small and reviewable.
 
 ---
 
 ## Limitations
 
-- Only ICMP, a TCP port scan, a single HTTP request and ARP were observed. Many protocols and services were not tested.
+- Only ICMP, TCP port scans, a single HTTP request and ARP were observed. Many protocols and services were not tested.
 - The target had no firewall configured (`ufw` inactive), so all ports behaved as the service state dictated. Hardening and re-testing is a separate exercise.
-- tcpdump was read on the CLI; the frames were not yet dissected layer-by-layer in Wireshark (planned as a follow-up using the Cisco lab method).
+- tcpdump was read on the CLI; the saved `lab04.pcap` frames were not yet dissected layer-by-layer in Wireshark (planned as a follow-up using the Cisco lab method).
 - The target still has a NAT adapter attached for convenience; for exercises with vulnerable targets it should be disconnected, or IP forwarding confirmed disabled on both VMs, so the two networks cannot be bridged.
 
 ---
